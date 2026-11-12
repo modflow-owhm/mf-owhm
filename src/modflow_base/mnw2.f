@@ -4549,6 +4549,7 @@ C     ------------------------------------------------------------------
       LOGICAL:: PPC_CHK, ConstT
 C
       CALL SGWF2MNW2PNT(IGRID)
+      ISS = ISSFLG(KPER)
 C
       PPC_CHK = TRUE
       IF(KITER <= ONE) CALL SMNW2COND_WARN%INIT()   ! keep the warnings of the whole time step (checked in BD)
