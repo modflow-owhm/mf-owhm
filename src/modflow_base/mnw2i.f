@@ -444,7 +444,9 @@ c   which is used with hcell to get the gradient used to calculate the Q for the
 c   seepage face.  
 c--LFK  update Hwell to realistic value (not Hnew)for single-node MNW wells
                 if (firstnode.eq.lastnode) then
-                    hwell=hcell+(q/MNWNOD(14,INODE))
+                    hwell = hcell
+                    if(MNWNOD(14,INODE) > NEARZERO_20)
+     +                           hwell = hcell + (q/MNWNOD(14,INODE))
                     write(BYNDflag,'(A20,4i6,1x,1P5e14.6,3x,A50)')
      &                WELLID(iw),nd,il,ir,ic,totim,q,hwell,hcell,
      &                MNWNOD(15,INODE),dtext
