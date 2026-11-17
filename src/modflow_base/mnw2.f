@@ -4826,8 +4826,11 @@ c
 c LFK (8/19/15) turn off PP calculation if convertible layer and hwell drops below (zbotm+0.01)
 c             set COND=0.0
 c              go to 567
+c   (zbotm and totlength are those of a well defined by open
+c    intervals, NNODES < 0; a well defined by nodes has neither)
             PPC_CHK = TRUE
-            IF(.NOT. ConstT .AND. PPFLAG > Z .AND. KITER > 2) then
+            IF(.NOT. ConstT .AND. PPFLAG > Z .AND. KITER > 2
+     +                                       .AND. NNODES < Z) then
               hwell   = mnw2(17,iw)
               alpha2  = hwell-zbotm
               PPC_CHK = alpha2 > 0.01
@@ -7005,10 +7008,8 @@ c define parameters
 c
 C
 c-lfk
-      if (omega.gt.90.0) then
-         omega0=omega
-         omega=180.0-omega
-      end if
+      omega0 = omega
+      if (omega > 90.0D0) omega = 180.0D0 - omega
       !
       if ( thck>NEARZERO_20 ) then
         Kx=Txx/thck
@@ -7162,7 +7163,7 @@ C     ******************************************************************
      1                       NODTOT,INTTOT,MNWAUX,MNW2,MNWNOD,MNWINT,
      2                       CapTable,SMALL,WELLID
       USE ERROR_INTERFACE,ONLY: STOP_ERROR
-      USE CONSTANTS,      ONLY: NL, BLN, NEARZERO_20
+      USE CONSTANTS,      ONLY: NL, BLN, NEARZERO_20, DZ
       INTEGER:: PUMPCAP
       DOUBLE PRECISION qactCap,LIFTact,Hlift,hwell,m,b,
      & L1,L2,Q1,Q2
