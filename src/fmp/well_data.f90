@@ -77,6 +77,7 @@ MODULE WELL_DATA_FMP_MODULE
       INTEGER:: SMOOTH    = Z       ! INDICATES IF SMOOTHING IS IN USE. IF =1 THEN FRACTION SMOOTHING IS USED, =2 THEN THICKNESS SMOOTHING IS USED.
       INTEGER:: MNW_SPREAD= Z       ! POINTS TO HOW PUMPAGE IS SPREAD ACROSS WELLS...ONLY MAKES A DIFFERENCE ON SIMULATION TIME.
       LOGICAL:: SMOOTH_DERIV = TRUE ! TRUE to linearize the smoothing of wells that pump their smoothed capacity with its derivative (HCOF); keyword SMOOTH_NO_DERIVATIVE sets FALSE
+      LOGICAL:: CAP_PREDICT  = TRUE ! TRUE: smoothed capacity from the head predicted for the coming solver iteration (WELL_CAPACITY_ADJUSTMENT PREDICTED_HEAD, default); FALSE: from the head of the previous iteration (PREVIOUS_HEAD). Needs SMOOTH_DERIV.
       LOGICAL:: MNWLINK = FALSE   ! SET TO TRUE IF THERE ARE WELLS WITH MNW LINK WITHIN
       LOGICAL:: QMAXRESET = TRUE  ! AUXILIARY VARIABLE SET TO TRUE WHENB IS USE FOR ALL FARM WELLS FOR THIS FARM
       LOGICAL:: NOCIRNOQ  = FALSE ! AUXILIARY VARIABLE SET TO TRUE WHENB IS USE FOR ALL FARM WELLS FOR THIS FARM
@@ -93,6 +94,11 @@ MODULE WELL_DATA_FMP_MODULE
       DOUBLE PRECISION, DIMENSION(:),   ALLOCATABLE:: Qsmf     ! Smoothing factor that is applied to Qcap to reduce capacity do to cell dewatering
       DOUBLE PRECISION, DIMENSION(:),   ALLOCATABLE:: dQsmf    ! Derivative of Qsmf with respect to the cell head (zero outside of the ramp)
       DOUBLE PRECISION, DIMENSION(:),   ALLOCATABLE:: dQ       ! Derivative of Q with respect to the cell head of a well that pumps its smoothed capacity, else zero; added to HCOF
+      DOUBLE PRECISION, DIMENSION(:),   ALLOCATABLE:: Hanch    ! Head at which Qsmf holds (the predicted head of the coming solution, or the cell head); the linearization Q + dQ*(h - Hanch) is anchored there
+      DOUBLE PRECISION, DIMENSION(:),   ALLOCATABLE:: Rsp      ! Response of the cell head to the well: head decline per unit extraction rate, from the last two solver iterations (zero = not known)
+      DOUBLE PRECISION, DIMENSION(:),   ALLOCATABLE:: QaL      ! Extraction rate that the latest solver iteration applied, evaluated at the head it solved
+      DOUBLE PRECISION, DIMENSION(:),   ALLOCATABLE:: HhL      ! Cell head at the previous FM call
+      DOUBLE PRECISION, DIMENSION(:),   ALLOCATABLE:: QL, mL, HaL ! Linear form handed to the solver by the previous FM call: extraction = QL + mL*(h - HaL)
       DOUBLE PRECISION, DIMENSION(:),   ALLOCATABLE:: DMD      ! Initial demand for pumping
       INTEGER,          DIMENSION(:),   ALLOCATABLE:: MNWLOC   ! 0 = No-LINK  >0 IS MNW2 LOC
       DOUBLE PRECISION, DIMENSION(:),   ALLOCATABLE:: FRAC     ! EACH WELLS FRACTION OF ITS PUMPING TO THE TOTAL PUMPING (Qcap/QMAX)
@@ -142,6 +148,11 @@ MODULE WELL_DATA_FMP_MODULE
       PROCEDURE, PASS(FWEL):: MNW2_UPDATE_CAP =>FWELL_MNW2_UPDATE_CAPACITY!()
       !
       PROCEDURE, PASS(FWEL):: CALCULATE_Q => CALCULATE_PUMPING_TO_MEET_DEMAND!(QREQ)
+      PROCEDURE, PASS(FWEL):: REFRESH_QMAX    => CALCULATE_QMAX              !()
+      PROCEDURE, PASS(FWEL):: UPDATE_RESPONSE => UPDATE_WELL_RESPONSE        !(KITER)
+      PROCEDURE, PASS(FWEL):: RESPONSE_SKIP   => WELL_RESPONSE_SKIPPED_FM    !()
+      PROCEDURE, PASS(FWEL):: SMOOTH_AT_HEAD  => SMOOTHING_FACTOR_AT_CELL_HEAD !()
+      PROCEDURE, PASS(FWEL):: Q_APPLIED       => SET_Q_TO_APPLIED_RATE         !()
       PROCEDURE, PASS(FWEL):: APPLY_Q     => APPLY_PUMPING_TO_MEET_DEMAND    !()
       !
       PROCEDURE, PASS(FWEL)::                AUX_QMAXRESET              !(AUXIDX,IALLOTGW,ALLOTGW)
@@ -209,6 +220,7 @@ MODULE WELL_DATA_FMP_MODULE
        ALLOCATE( FWEL%FRAC(DIM) )
        !IF( FWEL%PRORATE_Q>0 ) ALLOCATE( FWEL%FRAC(DIM) )
        IF( FWEL%SMOOTH   >0 ) ALLOCATE( FWEL%Qsmf(DIM), FWEL%dQsmf(DIM), FWEL%dQ(DIM), SOURCE=DZ )
+       IF( FWEL%SMOOTH   >0 ) ALLOCATE( FWEL%Hanch(DIM), FWEL%Rsp(DIM), FWEL%QaL(DIM), FWEL%HhL(DIM), FWEL%QL(DIM), FWEL%mL(DIM), FWEL%HaL(DIM), SOURCE=DZ )
     END IF
     !
   END SUBROUTINE
@@ -329,6 +341,7 @@ MODULE WELL_DATA_FMP_MODULE
        DEALLOCATE( FWEL%FRAC )
        !IF( FWEL%PRORATE_Q>0 )  DEALLOCATE( FWEL%FRAC )
        IF( FWEL%SMOOTH   >0 )  DEALLOCATE( FWEL%Qsmf, FWEL%dQsmf, FWEL%dQ )
+       IF(ALLOCATED(FWEL%Hanch)) DEALLOCATE( FWEL%Hanch, FWEL%Rsp, FWEL%QaL, FWEL%HhL, FWEL%QL, FWEL%mL, FWEL%HaL )
        IF(ALLOCATED(FWEL%AUX)) DEALLOCATE( FWEL%AUX  )  !NAUX COULD BE SET TO A NEW VALUE
        !
        FWEL%DIM=0 
@@ -448,12 +461,29 @@ MODULE WELL_DATA_FMP_MODULE
     !
   END SUBROUTINE
   !
-  PURE ELEMENTAL SUBROUTINE CALCULATE_SMOOTHING_FACTOR(FWEL)
+  PURE ELEMENTAL SUBROUTINE SMOOTHING_FACTOR_AT_CELL_HEAD(FWEL)
+    ! Qsmf = S(cell head) without the prediction, for the output of the time step (the predicted capacity of a well that
+    ! pumps less than its capacity is not the smoothing factor of its head)
+    CLASS(FARM_WELL_DATA), INTENT(INOUT)::FWEL
+    !
+    IF(FWEL%CAP_PREDICT .AND. FWEL%SMOOTH_DERIV) CALL CALCULATE_SMOOTHING_FACTOR(FWEL, TRUE)
+    !
+  END SUBROUTINE
+  !
+  PURE ELEMENTAL SUBROUTINE CALCULATE_SMOOTHING_FACTOR(FWEL, NO_PREDICT)
     USE GLOBAL,          ONLY: HNEW, BOTM, LBOTM
     USE WEL_SUBROUTINES, ONLY: WEL_SMOOTH, WEL_DERIV
     CLASS(FARM_WELL_DATA), INTENT(INOUT)::FWEL
+    LOGICAL,     OPTIONAL, INTENT(IN   )::NO_PREDICT
+    LOGICAL:: PREDICT
     DOUBLE PRECISION:: PHIRAMP, H, TOP, BOT
-    INTEGER:: I, IL, IR, IC
+    DOUBLE PRECISION:: R, QC, H0, HP, S0, XLO, XHI, X
+    INTEGER:: I, IL, IR, IC, K
+    !
+    PREDICT = FWEL%CAP_PREDICT .AND. FWEL%SMOOTH_DERIV
+    IF(PRESENT(NO_PREDICT)) THEN
+        IF(NO_PREDICT) PREDICT = FALSE
+    END IF
     !
     IF (FWEL%DIM > Z .AND. FWEL%SMOOTH > Z ) THEN          !(FWEL%PRORATE_Q==1 .OR. FWEL%PRORATE_ALLOT==1)
       !
@@ -461,6 +491,7 @@ MODULE WELL_DATA_FMP_MODULE
           IF(FWEL%MNWLOC(I) > Z) THEN
               FWEL%Qsmf(I) = UNO   !NO SMOOTHING FOR MNW LINKED WELLS --MNW ALREADY SMOOTHS BASED ON SEEPAGE FACE
               FWEL%dQsmf(I)= DZ
+              FWEL%Hanch(I)= DZ
           ELSE
               IL = FWEL%LRC(1,I) 
               IR = FWEL%LRC(2,I) 
@@ -482,10 +513,115 @@ MODULE WELL_DATA_FMP_MODULE
               FWEL%dQsmf(I)= WEL_DERIV (PHIRAMP, H, TOP, BOT)   ! Zero below the cell bottom: no chord slope 1/s as the WEL package uses for solvers other than NWT,
                                                                  ! it acts as a drain at the head of the previous iteration, which under NWT held a head that fell
                                                                  ! below the cell bottom there for many iterations, and it did not help the other solvers.
+              FWEL%Hanch(I)= H
+              !
+              IF(PHIRAMP == DZ) THEN       ! A FRACTION OR THICKNESS OF ZERO IS NO SMOOTHING (AS "SMOOTH NONE"), NOT A SHUT OFF BELOW THE CELL BOTTOM
+                  FWEL%Qsmf(I) = UNO
+                  FWEL%dQsmf(I)= DZ
+              END IF
+              !
+              ! PREDICTED CAPACITY: the head that the coming solution gives depends on the rate itself, h(Q) = H - R*(Q - QaL), with R the
+              ! observed head decline per unit rate and QaL the rate that produced H. The capacity that the well can sustain is the root of
+              ! Q = Qcap*S(h(Q)), which is unique because S does not decrease with head; it replaces Qcap*S(H) of the previous iteration's head.
+              ! The slope handed to the solver is the chord of S through the current head and the predicted head, so the linear form holds
+              ! the true rate at both; it becomes the tangent as the two heads meet. Only with the derivative (SMOOTH_DERIV): without a slope
+              ! the solver cannot correct a prediction that is off, and the rate then differs from Qcap*S of the solved head.
+              R  = FWEL%Rsp(I)
+              QC = FWEL%Qcap(I)
+              IF(PREDICT .AND. R > DZ .AND. QC > MINSIZE .AND. PHIRAMP /= DZ) THEN
+                  S0 = FWEL%Qsmf(I)
+                  H0 = H + R*FWEL%QaL(I)                                  ! head without the well
+                  IF     ( WEL_SMOOTH(PHIRAMP, H0 - R*QC, TOP, BOT) >= UNO ) THEN
+                                                                         X = UNO
+                  ELSEIF ( WEL_SMOOTH(PHIRAMP, H0,        TOP, BOT) <= DZ  ) THEN
+                                                                         X = DZ
+                  ELSE
+                      XLO = DZ
+                      XHI = UNO
+                      DO K=1, 60
+                          X = HALF*(XLO + XHI)
+                          IF( X - WEL_SMOOTH(PHIRAMP, H0 - R*QC*X, TOP, BOT) < DZ ) THEN
+                              XLO = X
+                          ELSE
+                              XHI = X
+                          END IF
+                          IF(XHI - XLO < 1.0D-13) EXIT
+                      END DO
+                      X = HALF*(XLO + XHI)
+                  END IF
+                  HP = H0 - R*QC*X                                        ! predicted head
+                  IF(ABS(H - HP) > 1.0D-9*(TOP - BOT)) THEN
+                      FWEL%dQsmf(I) = MAX( (S0 - X)/(H - HP), DZ )        ! chord through the current and the predicted point; else the tangent at H set above
+                  END IF
+                  FWEL%Qsmf(I)  = X
+                  FWEL%Hanch(I) = HP
+              END IF
           END IF
           !
       END DO
     !
+    END IF
+    !
+  END SUBROUTINE
+  !
+  IMPURE ELEMENTAL SUBROUTINE UPDATE_WELL_RESPONSE(FWEL, KITER)
+    ! Called once at the start of every FM call, before any capacity is calculated.
+    ! QaL becomes the rate that the latest solver iteration applied (the linear form of the previous FM call at the head it solved),
+    ! and Rsp the head decline per unit rate from the last two solver iterations of this time step (KITER >= 3).
+    USE GLOBAL, ONLY: HNEW
+    CLASS(FARM_WELL_DATA), INTENT(INOUT):: FWEL
+    INTEGER,               INTENT(IN   ):: KITER
+    DOUBLE PRECISION:: H, QA, DQA, R
+    INTEGER:: I
+    !
+    IF (FWEL%DIM > Z .AND. FWEL%SMOOTH > Z .AND. FWEL%CAP_PREDICT .AND. FWEL%SMOOTH_DERIV) THEN
+       DO I=1, FWEL%DIM
+          IF(FWEL%MNWLOC(I) == Z) THEN
+              H   = HNEW(FWEL%LRC(3,I), FWEL%LRC(2,I), FWEL%LRC(1,I))
+              QA  = FWEL%QL(I) + FWEL%mL(I)*(H - FWEL%HaL(I))
+              DQA = QA - FWEL%QaL(I)
+              IF(KITER >= THREE .AND. ABS(DQA) > 1.0D-4*FWEL%Qcap(I) .AND. ABS(DQA) > MINSIZE) THEN
+                  R = (FWEL%HhL(I) - H)/DQA
+                  IF(R > DZ) FWEL%Rsp(I) = R
+              END IF
+              FWEL%QaL(I) = QA
+              FWEL%HhL(I) = H
+          END IF
+       END DO
+    END IF
+    !
+  END SUBROUTINE
+  !
+  IMPURE ELEMENTAL SUBROUTINE SET_Q_TO_APPLIED_RATE(FWEL)
+    ! For the budget of the time step: a well that was linearized, Q + dQ*(h - Hanch), gets the rate that the solver
+    ! applied, the linear form of the last FM call at the head that was solved. It differs from Q by the head change
+    ! of the last solver iteration times the slope, which otherwise is an error of the volumetric budget.
+    USE GLOBAL, ONLY: HNEW, IBOUND
+    CLASS(FARM_WELL_DATA), INTENT(INOUT):: FWEL
+    INTEGER:: I, IL, IR, IC
+    !
+    IF (FWEL%DIM > Z .AND. FWEL%SMOOTH > Z .AND. FWEL%SMOOTH_DERIV) THEN
+       DO I=1, FWEL%DIM
+          IF((FWEL%ACT(I) .OR. FWEL%EXT(I)) .AND. FWEL%MNWLOC(I) == Z) THEN
+             IF(FWEL%mL(I) /= DZ) THEN
+                 IL = FWEL%LRC(1,I)
+                 IR = FWEL%LRC(2,I)
+                 IC = FWEL%LRC(3,I)
+                 IF(IBOUND(IC,IR,IL) > Z) FWEL%Q(I) = DNEG*( FWEL%QL(I) + FWEL%mL(I)*(HNEW(IC,IR,IL) - FWEL%HaL(I)) )
+             END IF
+          END IF
+       END DO
+    END IF
+    !
+  END SUBROUTINE
+  !
+  PURE ELEMENTAL SUBROUTINE WELL_RESPONSE_SKIPPED_FM(FWEL)
+    ! FM call that returns before any pumping is applied: the coming solver iteration has no supply well pumping
+    CLASS(FARM_WELL_DATA), INTENT(INOUT):: FWEL
+    !
+    IF (FWEL%DIM > Z .AND. FWEL%SMOOTH > Z ) THEN
+        FWEL%QL = DZ
+        FWEL%mL = DZ
     END IF
     !
   END SUBROUTINE
@@ -667,7 +803,7 @@ MODULE WELL_DATA_FMP_MODULE
   END SUBROUTINE
   !
   SUBROUTINE INITIALIZE_FMP_WELL_DATA( BL, FWEL, LN )  !=ASSUMES FWEL IS OF SIZE NFARMS  ---Called from FMP main to load FWEL 
-    USE GLOBAL,                          ONLY: NLAY, IUNIT
+    USE GLOBAL,                          ONLY: NLAY
     USE ULOAD_AND_SFAC_INTERFACE,        ONLY: SFAC_DATA
     USE GENERIC_OUTPUT_FILE_INSTRUCTION, ONLY: GENERIC_OUTPUT_FILE_DEPOINT
     USE WARNING_TYPE_INSTRUCTION,        ONLY: WARNING_TYPE_DEPOINT
@@ -685,7 +821,7 @@ MODULE WELL_DATA_FMP_MODULE
     TYPE(SFAC_DATA):: AUX_MWN_SPREAD
     !TYPE(GENERIC_OUTPUT_FILE):: TRANSCRIPT
     !CHARACTER(:), ALLOCATABLE:: LN   !ORIGINALLY AUTOALOCATED
-    CHARACTER(20):: KEY
+    CHARACTER(32):: KEY     ! LONGEST KEYWORD IS WELL_CAPACITY_ADJUSTMENT (24)
     CHARACTER(20), DIMENSION(:), ALLOCATABLE:: MASTER_WID
     CHARACTER(5):: ERROR
     INTEGER:: I,J,K,N,LLOC,ISTART,ISTOP, NFARM, IERR, MXDIM, FD, INPUT_TYPE
@@ -713,10 +849,8 @@ MODULE WELL_DATA_FMP_MODULE
     CALL BL%START()
     IF( BL%LINE==ERROR ) CALL STOP_ERROR(INFILE=BL%IU, OUTPUT=BL%IOUT,MSG='UNFORTUNATELY UNKNOWN FMP SUPPLY_WELL BLOCK ERROR. PLEASE DOUBLE CHECK BLOCK SET UP.')
     !
-    IF(IUNIT(63).NE.Z) THEN  !NWT REQUIRES THAT SMOOTHING BE TURNED ON
-        FWEL%SMOOTH = ONE
-        FWEL%SMOOTH_LIM = 0.05D0
-    END IF
+    FWEL%SMOOTH = ONE            ! SMOOTHING IS ON BY DEFAULT WITH EVERY SOLVER (BEFORE 2.3.2 ONLY WITH NWT); "SMOOTH NONE" TURNS IT OFF
+    FWEL%SMOOTH_LIM = 0.05D0
     !
     !IF(IGRID==ONE) THEN  !ALLOCATE INTERNAL GLOBAL VARIABLES FOR LGR
     !                 ALLOCATE( LIST_UNIT(NGRID)                   )
@@ -803,8 +937,16 @@ MODULE WELL_DATA_FMP_MODULE
                                            FWEL%SMOOTH = ONE
                         CASE ("BY_THICK", "BYTHICK")
                                            FWEL%SMOOTH = TWO
-                        CASE DEFAULT;      CALL STOP_ERROR(BL%LINE,BL%IU,BL%IOUT,MSG='FMP SUPPLY_WELL BLOCK KEYWORD ERROR. IDENTIFIED KEYWORD "SMOOTH" WHICH INDICATES NEXT WORD SHOULD BE "BY_FRACTION" OR "BY_THICK" TO INDICATE THE TYPE OF PRORATION.')
+                        CASE ("NONE")
+                                           FWEL%SMOOTH = Z          ! TURNS THE SMOOTHING OFF
+                        CASE DEFAULT;      CALL STOP_ERROR(BL%LINE,BL%IU,BL%IOUT,MSG='FMP SUPPLY_WELL BLOCK KEYWORD ERROR. IDENTIFIED KEYWORD "SMOOTH" WHICH INDICATES NEXT WORD SHOULD BE "BY_FRACTION" OR "BY_THICK" TO INDICATE THE TYPE OF SMOOTHING, OR "NONE" TO TURN THE SMOOTHING OFF.')
                         END SELECT
+                        !
+                        IF(FWEL(ONE)%SMOOTH == Z) THEN
+                            WRITE(BL%IOUT,'(A)') '   SMOOTH NONE FOUND: SUPPLY WELL SMOOTHING IS TURNED OFF. THE CAPACITY OF A WELL IS NOT REDUCED AS THE HEAD APPROACHES THE BOTTOM OF ITS CELL.'
+                            CALL BL%NEXT()
+                            CYCLE
+                        END IF
                         !
                         !IF(.NOT. ALLOCATED(LN)) ALLOCATE(CHARACTER(768):: LN)   !DUBLICATE VARIABLE MADE IN CASE BL%LIST%LN IS VERY SMALL
                         LN(:) = BL%LINE(I:)                                  !ALLOCATABLE STRINGS MUST INCLUDE INDEX
@@ -836,6 +978,17 @@ MODULE WELL_DATA_FMP_MODULE
                         IF(INPUT_TYPE > Z) INPUT_TYPE = -INPUT_TYPE  !FLIP SIGN TO STOP ADDING LINES
                         !
                         FWEL%SMOOTH_DERIV = FALSE   ! apply the smoothing with the head of the previous iteration only, without HCOF
+      CASE ("WELL_CAPACITY_ADJUSTMENT")
+                        IF(INPUT_TYPE > Z) INPUT_TYPE = -INPUT_TYPE  !FLIP SIGN TO STOP ADDING LINES
+                        !
+                        CALL PARSE_WORD_UP(BL%LINE,LLOC,ISTART,ISTOP)
+                        SELECT CASE ( BL%LINE(ISTART:ISTOP) )
+                        CASE ("PREDICTED_HEAD", "PREDICTEDHEAD")
+                                           FWEL%CAP_PREDICT = TRUE    ! default: smoothed capacity at the head predicted for the coming solver iteration
+                        CASE ("PREVIOUS_HEAD", "PREVIOUSHEAD")
+                                           FWEL%CAP_PREDICT = FALSE   ! smoothed capacity at the head of the previous solver iteration
+                        CASE DEFAULT;      CALL STOP_ERROR(BL%LINE,BL%IU,BL%IOUT,MSG='FMP SUPPLY_WELL BLOCK KEYWORD ERROR. IDENTIFIED KEYWORD "WELL_CAPACITY_ADJUSTMENT" WHICH INDICATES NEXT WORD SHOULD BE "PREDICTED_HEAD" (THE DEFAULT) OR "PREVIOUS_HEAD" TO INDICATE THE HEAD THAT THE SMOOTHED WELL CAPACITY IS CALCULATED WITH.')
+                        END SELECT
       CASE ("PRORATE_DEMAND", "PRORATE")
                         IF(INPUT_TYPE > Z) INPUT_TYPE = -INPUT_TYPE  !FLIP SIGN TO STOP ADDING LINES
                         !
@@ -1162,6 +1315,15 @@ MODULE WELL_DATA_FMP_MODULE
     END DO
     !
     INPUT_TYPE = ABS(INPUT_TYPE)  !FLIP SIGN BACK
+    !
+    IF(FWEL(ONE)%SMOOTH > Z) THEN
+        WRITE(BL%IOUT,'(A)') '   SUPPLY WELL SMOOTHING IS ON WITH EVERY SOLVER (DEFAULT "SMOOTH BY_FRACTION 0.05"; "SMOOTH NONE" TURNS IT OFF).'
+        IF(FWEL(ONE)%CAP_PREDICT .AND. FWEL(ONE)%SMOOTH_DERIV) THEN
+            WRITE(BL%IOUT,'(A)') '   WELL_CAPACITY_ADJUSTMENT PREDICTED_HEAD: THE SMOOTHED CAPACITY IS CALCULATED WITH THE HEAD PREDICTED FOR THE COMING SOLVER ITERATION.'
+        ELSE
+            WRITE(BL%IOUT,'(A)') '   WELL_CAPACITY_ADJUSTMENT PREVIOUS_HEAD: THE SMOOTHED CAPACITY IS CALCULATED WITH THE HEAD OF THE PREVIOUS SOLVER ITERATION.'
+        END IF
+    END IF
     !
     CALL INWEL%START()
     SELECT CASE(INPUT_TYPE)
@@ -2963,8 +3125,15 @@ MODULE WELL_DATA_FMP_MODULE
               IF(LIN) THEN
                   IF(FWEL%dQ(I) /= DZ) THEN
                       HCOF(IC,IR,IL) = HCOF(IC,IR,IL) + FWEL%dQ(I)
-                      RHS (IC,IR,IL) = RHS (IC,IR,IL) + FWEL%dQ(I)*HNEW(IC,IR,IL)
+                      RHS (IC,IR,IL) = RHS (IC,IR,IL) + FWEL%dQ(I)*FWEL%Hanch(I)   ! Hanch is the cell head, or the predicted head that Qsmf was evaluated at
                   END IF
+              END IF
+              !
+              IF(FWEL%SMOOTH > Z) THEN    ! keep the linear form for the response estimate of the next FM call
+                  FWEL%QL(I)  = DNEG*FWEL%Q(I)
+                  FWEL%mL(I)  = DZ
+                  FWEL%HaL(I) = FWEL%Hanch(I)
+                  IF(LIN) FWEL%mL(I) = DNEG*FWEL%dQ(I)
               END IF
       END IF
     END DO
