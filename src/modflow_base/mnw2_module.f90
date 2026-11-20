@@ -135,7 +135,7 @@ MODULE GWFMNW2MODULE
   !        31+  = auxiliary variables (NAUX of them, names in MNWAUX)
   !------------------------------------------------------------------
   !
-  ! MNWNOD(33, NODTOT): one column per node
+  ! MNWNOD(38, NODTOT): one column per node
   !
   !------------------------------------------------------------------
   !         1   = Layer
@@ -171,6 +171,11 @@ MODULE GWFMNW2MODULE
   !        31   = nonvertical well: CWC of the second segment (row 24)
   !        32   = LOSSTYPE NONE constraint state (SMNW2NONE): 0 free, 1 pinned at Hlim, 2 restart probe; +10 when the state changed in this iteration
   !        33   = Kz: vertical hydraulic conductivity of the cell, for the partial penetration correction
+  !        34   = conductance of the head-dependent node flow that GWF2MNW27FM applied, 0 when the flow was applied as a rate (default form by node; not used by LOSSTYPE NONE)
+  !        35   = constant term of that node flow: the flow is MNWNOD(35) - MNWNOD(34)*Hcell
+  !        36   = node flow of the previous call of GWF2MNW27FM (default form by node)
+  !        37   = first node of a well: flow that moved between the nodes of the well since the previous iteration; -1 or -2 when the well alternates between the rate and the head-dependent form (last form rate, head dependent)
+  !        38   = change of the node flow since the previous iteration, less its share of the change of the well total
   !
   !------------------------------------------------------------------
   !

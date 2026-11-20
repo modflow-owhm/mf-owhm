@@ -35,7 +35,7 @@
 !        31+  = auxiliary variables (NAUX of them, names in MNWAUX)
 !------------------------------------------------------------------
 !
-! MNWNOD(33, NODTOT): one column per node
+! MNWNOD(38, NODTOT): one column per node
 !
 !------------------------------------------------------------------
 !         1   = Layer
@@ -71,6 +71,11 @@
 !        31   = nonvertical well: CWC of the second segment (row 24)
 !        32   = LOSSTYPE NONE constraint state (SMNW2NONE): 0 free, 1 pinned at Hlim, 2 restart probe; +10 when the state changed in this iteration
 !        33   = Kz: vertical hydraulic conductivity of the cell, for the partial penetration correction
+!        34   = conductance of the head-dependent node flow that GWF2MNW27FM applied, 0 when the flow was applied as a rate (default form by node; not used by LOSSTYPE NONE)
+!        35   = constant term of that node flow: the flow is MNWNOD(35) - MNWNOD(34)*Hcell
+!        36   = node flow of the previous call of GWF2MNW27FM (default form by node)
+!        37   = first node of a well: flow that moved between the nodes of the well since the previous iteration; -1 or -2 when the well alternates between the rate and the head-dependent form (last form rate, head dependent)
+!        38   = change of the node flow since the previous iteration, less its share of the change of the well total
 !
 !------------------------------------------------------------------
 !
@@ -250,6 +255,11 @@ C3------CELL-BY-CELL FLOW TERMS, AND PRINT FLAG
                  WRITE(IOUT,'(/3A/)') 'NONE_PHIRAMP_NO_DERIVATIVE: ',
      +          'THE NONE_PHIRAMP RAMP USES THE HEAD OF THE PREVIOUS ',
      +          'ITERATION WITHOUT ITS DERIVATIVE (NO EFFECT WITH NWT)'
+        CASE('MNW2_OWHM_FORMULATION','OWHM_FORMULATION')
+                 WRITE(IOUT,'(/3A/)') 'MNW2_OWHM_FORMULATION: MNW2 ',
+     +          'PACKAGE CHOOSES BY NODE BETWEEN SOLVING WITH HCOF ',
+     +          'AND RHS FOR EVERY SOLVER ITERATION'
+                 SOLV_FLG = Z
         CASE('RHS_ONLY','RHSONLY')
                  WRITE(IOUT,'(/A/)') 
      +         'RHS_ONLY: MNW2 PACKAGE WILL ONLY SOLVE USING RHS'
@@ -258,6 +268,11 @@ C3------CELL-BY-CELL FLOW TERMS, AND PRINT FLAG
                  WRITE(IOUT,'(/A/)') 
      +         'HCOF_ONLY: MNW2 PACKAGE WILL ONLY SOLVE USING HCOF'
                  SOLV_FLG = 2
+        CASE('MNW2_ORIG_FORMULATION','ORIG_FORMULATION')
+                 WRITE(IOUT,'(/3A/)') 'MNW2_ORIG_FORMULATION: MNW2 ',
+     +          'PACKAGE ALTERNATES BETWEEN SOLVING WITH HCOF (EVEN ',
+     +          'ITERATIONS) AND RHS (ODD ITERATIONS)'
+                 SOLV_FLG = 3
                  
         CASE('ONLY_HCOF_AFTER') 
                  CALL GET_INTEGER(BL%LINE,LLOC,ISTART,ISTOP,IOUT,IN,
@@ -434,6 +449,11 @@ c--LFK
                  WRITE(IOUT,'(/3A/)') 'NONE_PHIRAMP_NO_DERIVATIVE: ',
      +          'THE NONE_PHIRAMP RAMP USES THE HEAD OF THE PREVIOUS ',
      +          'ITERATION WITHOUT ITS DERIVATIVE (NO EFFECT WITH NWT)'
+        CASE('MNW2_OWHM_FORMULATION','OWHM_FORMULATION')
+                 WRITE(IOUT,'(/3A/)') 'MNW2_OWHM_FORMULATION: MNW2 ',
+     +          'PACKAGE CHOOSES BY NODE BETWEEN SOLVING WITH HCOF ',
+     +          'AND RHS FOR EVERY SOLVER ITERATION'
+                 SOLV_FLG = Z
         CASE('RHS_ONLY','RHSONLY')
                  WRITE(IOUT,'(/A/)') 
      +         'RHS_ONLY: MNW2 PACKAGE WILL ONLY SOLVE USING RHS'
@@ -442,6 +462,11 @@ c--LFK
                  WRITE(IOUT,'(/A/)') 
      +         'HCOF_ONLY: MNW2 PACKAGE WILL ONLY SOLVE USING HCOF'
                  SOLV_FLG = TWO
+        CASE('MNW2_ORIG_FORMULATION','ORIG_FORMULATION')
+                 WRITE(IOUT,'(/3A/)') 'MNW2_ORIG_FORMULATION: MNW2 ',
+     +          'PACKAGE ALTERNATES BETWEEN SOLVING WITH HCOF (EVEN ',
+     +          'ITERATIONS) AND RHS (ODD ITERATIONS)'
+                 SOLV_FLG = 3
                  
         CASE('ONLY_HCOF_AFTER') 
                  WRITE(IOUT,'(/2A/)') 'ONLY_HCOF_AFTER: MNW2 PACKAGE ',
@@ -480,7 +505,7 @@ C--LFK  Dec. 2012
           NODTOT=(MNWMAX*NLAY)+(10*NLAY)+25
       END IF   
 C-LFK
-      ALLOCATE (MNWNOD(33,NODTOT))
+      ALLOCATE (MNWNOD(38,NODTOT))
 C5------FOR EACH INTERVAL, THERE ARE 11 DATA VALUES
       ALLOCATE (MNWINT(11,NODTOT))
 C5------FOR Capacity Table, 
@@ -3130,14 +3155,15 @@ C-LFK     2                       CapTable,SMALL,WELLID
       USE GWFMNW2MODULE, ONLY: SGWF2MNW2PNT
       USE GWFNWTMODULE,  ONLY: A, IA, Icell
       USE WEL_SUBROUTINES, ONLY: WEL_SMOOTH, WEL_DERIV
-      USE CONSTANTS,     ONLY: HALF, DZ, UNO, Z, ONE, TWO, NEARZERO_20
+      USE CONSTANTS,     ONLY: HALF, DZ, UNO, Z, ONE, TWO, NEARZERO_20,
+     +                         TRUE, FALSE, DNEG
 C     ------------------------------------------------------------------
       IMPLICIT NONE
       !
       INTEGER, INTENT(IN):: KITER,kstp,kper,mxiter,IGRID
       !
       INTEGER:: NNODES, INODE
-      INTEGER:: IQSLV
+      INTEGER:: IQSLV, ISOLV
       INTEGER:: firstnode, lastnode, IW, IL, IR, IC, IJ
       INTEGER:: PUMPCAP, CapFlag 
       INTEGER:: ITFLAG                                  !=1, this means calculate partial penetration effects
@@ -3146,9 +3172,11 @@ C     ------------------------------------------------------------------
       DOUBLE PRECISION:: CapMult, lastQ, qtemp, qactCap
       DOUBLE PRECISION:: dhc2w, hmax, hsim, ratio, Hlift
       DOUBLE PRECISION:: temppct, lastH, htemp, HWtol
-      DOUBLE PRECISION:: dQramp
+      DOUBLE PRECISION:: dQramp, hw, Cfree, slope
+      DOUBLE PRECISION:: dQfree, Dsum, Dold, Dprod, Qabs, dn
+      LOGICAL:: HcofStep
       LOGICAL:: EVEN_ITER, SKIP_NODE, QLIMIT, QEXTRACT, HasQ
-      LOGICAL:: NoneLossType
+      LOGICAL:: NoneLossType, HeldAtHlim
 C
       CALL SGWF2MNW2PNT(IGRID)
 c
@@ -3176,9 +3204,10 @@ C
           END IF
       END IF
       !
-      ! ONLY USE HCOF FOR REST OF SIMUALTION
+      ! ONLY USE HCOF FOR THE REST OF THE TIME STEP
       !
-      IF(HCOF_ONLY_ITER < KITER ) SOLV_FLG = TWO
+      ISOLV = SOLV_FLG
+      IF(HCOF_ONLY_ITER < KITER ) ISOLV = TWO
 c
 c   Compute cell-to-well conductance for each well node
 c
@@ -3352,11 +3381,37 @@ c     & change less than HWtol for well   ',WELLID(iw)
       if(mxiter < 11) iw = -5
       iw = mxiter + iw           ! Is either 10 or 5 less than mxiter
       !
-      IF    (KITER==1   ) THEN    !RHS ONLY
+c   iqslv = 2 (default): the form is chosen for each node from the way
+c   its flow C*(hw - h) depends on its own cell head h, where the well
+c   head is hw = (Q + sum(C*h))/sum(C) for a well that pumps the rate Q:
+c     only node at the well head   the flow is the rate Q (less the
+c                                  seepage), independent of h: RHS
+c     seepage face, or well head   the node head is fixed (cell bottom
+c     held at Hlim                 or Hlim), the flow is C*(fixed - h):
+c                                  HCOF with that head, exactly
+c     several nodes at the well    a change common to all cells leaves
+c     head                         the flows unchanged (RHS is exact),
+c                                  a difference between the cells moves
+c                                  flow between the nodes with slope C
+c                                  (HCOF is exact).  No diagonal term
+c                                  serves both: RHS, with HCOF on the
+c                                  second iteration and in alternation
+c                                  for a well whose node flows
+c                                  oscillate (see below)
+c   The first iteration of a time step applies the rates of the starting
+c   heads to every node.
+c   The other options apply one rule to every node: RHS_ONLY, HCOF_ONLY
+c   (well head of the last iteration), or the two in alternation for
+c   every node (MNW2_ORIG_FORMULATION, the former default).  HCOF with
+c   the last well head for a single node makes the cell follow the old
+c   well head, so an iteration in that form hardly moves the solution.
+      IF    (ISOLV==1   ) THEN    !RHS ONLY
                           iqslv = Z
-      ELSEIF(SOLV_FLG==1) THEN    !RHS ONLY
+      ELSEIF(ISOLV==Z   ) THEN    !FORM CHOSEN FOR EACH NODE
+                          iqslv = TWO
+      ELSEIF(KITER==1   ) THEN    !RHS ONLY
                           iqslv = Z
-      ELSEIF(SOLV_FLG==2) THEN    !HCOF ONLY
+      ELSEIF(ISOLV==2   ) THEN    !HCOF ONLY
                           iqslv = ONE
       ELSEIF(KITER  > iw) THEN    !RHS ONLY - Close to mxiter so stop using HCOF to stabilize budgets
                           iqslv = Z
@@ -3368,7 +3423,7 @@ c     & change less than HWtol for well   ',WELLID(iw)
       !
 c   the budget recomputes the node flows of this iteration's form from
 c   the solved heads (LOSSTYPE NONE wells keep their own form, SMNW2NONE)
-      SOLV_BY_HCOF = iqslv /= Z
+      SOLV_BY_HCOF = iqslv == ONE
       !
 c   Loop over all wells
       do iw=1,MNWMAX
@@ -3390,6 +3445,81 @@ c   If Capacity restrictions are set, Qdes here is actually the retricted Qpot
 c-LFK Nov. 2012
           if(NINT(mnw2(27,iw)) /= Z) LIMQ(1,IW) = ONE
           !
+c   Form by node: sum the conductance of the nodes that share the well
+c   head (SMNW2SEEP gives a seepage face the cell bottom and an inactive
+c   node HDRY as node head) and check if Hlim holds the well head
+          Cfree      = DZ
+          HeldAtHlim = FALSE
+          HcofStep   = FALSE
+          IF(iqslv == TWO .AND. .NOT. NoneLossType) THEN
+             hw = MNW2(17,iw)
+             IF(NINT(MNW2(6,iw)) /= Z) HeldAtHlim = hw == MNW2(7,iw)
+             dQfree = DZ
+             do INODE=firstnode,lastnode
+                IF(MNWNOD(15,INODE) == hw) THEN
+                   Cfree  = Cfree  + MNWNOD(14,INODE)
+                   dQfree = dQfree + MNWNOD(4,INODE) - MNWNOD(36,INODE)
+                END IF
+             end do
+c   Several nodes at the well head: the rate form lags the flow that
+c   moves between the nodes of the well, which is harmless where the
+c   cells exchange water more easily through the aquifer than through
+c   the well, and unstable where they do not.  The instability shows
+c   as a redistribution that reverses from one iteration to the next
+c   without dying out, so each well is watched: dn is the change of a
+c   node flow since the last iteration less its share of the change of
+c   the total, Dsum the sum of |dn|, Dprod the product with the dn of
+c   the iteration before.  A well whose redistribution reverses
+c   (Dprod < 0) at more than half its last size alternates between the
+c   head-dependent and the rate form for the rest of the time step.
+c   The second iteration is head dependent for every such well, to
+c   remove the redistribution that the first rates of the time step
+c   leave behind.  Two head-dependent iterations never follow each
+c   other: that form leaves the well head, and so the drawdown common
+c   to its cells, one iteration behind.  MNWNOD(37,firstnode) keeps
+c   Dsum, or the state -1 (alternating, last form rate), -2 (last form
+c   head dependent).
+             Dsum  = DZ
+             Dprod = DZ
+             Qabs  = DZ
+             do INODE=firstnode,lastnode
+               IF(MNWNOD(15,INODE) == hw .AND. KITER > ONE .AND.
+     +                                    Cfree > NEARZERO_20) THEN
+                 dn = MNWNOD(4,INODE) - MNWNOD(36,INODE)
+     +                                - dQfree*MNWNOD(14,INODE)/Cfree
+                 Dsum  = Dsum  + ABS(dn)
+                 Dprod = Dprod + dn*MNWNOD(38,INODE)
+                 Qabs  = Qabs  + ABS(MNWNOD(4,INODE))
+                 MNWNOD(38,INODE) = dn
+               ELSE
+                 MNWNOD(38,INODE) = DZ
+               END IF
+             end do
+             Dold = MNWNOD(37,firstnode)
+             IF(KITER == ONE) THEN
+                 MNWNOD(37,firstnode) = DZ
+             ELSEIF(HeldAtHlim) THEN
+                 CONTINUE
+             ELSEIF(KITER == TWO) THEN                 ! one head-dependent iteration after the first rates
+                 IF(Dsum > 1.0D-4*Qabs) HcofStep = TRUE
+                 MNWNOD(37,firstnode) = DZ
+                 do INODE=firstnode,lastnode
+                    MNWNOD(38,INODE) = DZ
+                 end do
+             ELSEIF(Dold < -1.5D0) THEN
+                 MNWNOD(37,firstnode) = DNEG
+             ELSEIF(Dold < DZ) THEN
+                 HcofStep = TRUE
+                 MNWNOD(37,firstnode) = -2.0D0
+             ELSEIF(Dprod < DZ .AND. Dsum > HALF*Dold .AND.
+     +              Dsum > 1.0D-4*Qabs) THEN
+                 HcofStep = TRUE
+                 MNWNOD(37,firstnode) = -2.0D0
+             ELSE
+                 MNWNOD(37,firstnode) = Dsum
+             END IF
+          END IF
+          !
           !WRITE(998,'(i6,1x,F11.5, 25x A)') kiter, hwell, REPEAT("-",50)
 c   Loop over nodes in well
           do INODE=firstnode,lastnode
@@ -3409,7 +3539,7 @@ c   Loop over nodes in well
             !
             Hcell = HNEW(IC,IR,IL)
             !
-            IF(iqslv /= Z) qact = (hwell - Hcell)*cond    ! .and. kiter > ONE <- implied
+            IF(iqslv == ONE) qact = (hwell - Hcell)*cond    ! .and. kiter > ONE <- implied
             !
             HasQ = abs(qact) > small
             !
@@ -3436,6 +3566,10 @@ c   Loop over nodes in well
             !
             IF(SKIP_NODE) THEN
                 MNWNOD(4,INODE) = DZ
+                IF(.NOT. NoneLossType) THEN
+                    MNWNOD(34,INODE) = DZ
+                    MNWNOD(36,INODE) = DZ
+                END IF
             ELSEIF(NoneLossType) THEN
 c   LOSSTYPE NONE (see SMNW2NONE): free, the rate goes on the RHS;
 c   pinned at Hlim, the head-dependent form holds the cell head at Hlim
@@ -3484,11 +3618,39 @@ c   chord slope of the ramp, 1/s, is used for this iteration
                  END IF
                  rhs(ic,ir,il) = rhs(ic,ir,il) - qact
               END IF
+            ELSEIF(iqslv == TWO) THEN
+c
+c   Form by node: the flow is qact + slope*(Hcell - h) with slope 0
+c   (RHS) or the node conductance (HCOF); the budget evaluates the same
+c   expression with the solved head (MNWNOD(34) and MNWNOD(35))
+              IF(firstnode == lastnode .AND. Qextract .AND.
+     +                                             qact > DZ) THEN   ! extraction well that would inject (head below Hlim)
+                 qact  = DZ
+                 slope = DZ
+                 MNWNOD(15,INODE) = Hcell
+              ELSEIF(KITER == ONE) THEN                           ! first iteration: rates of the starting heads
+                 slope = DZ
+              ELSEIF(hwell /= hw .OR. HeldAtHlim) THEN            ! node head is fixed: cell bottom or Hlim
+                 slope = cond
+              ELSEIF(Cfree > cond .AND. HcofStep) THEN            ! several nodes share the well head
+                 slope = cond
+              ELSE
+                 slope = DZ
+              END IF
+              MNWNOD(36,INODE) = qact
+              !
+              MNWNOD(4, INODE) = qact
+              MNWNOD(34,INODE) = slope
+              MNWNOD(35,INODE) = qact + slope*Hcell
+              !
+              hcof(ic,ir,il) = hcof(ic,ir,il) - slope
+              rhs(ic,ir,il)  = rhs(ic,ir,il)  - MNWNOD(35,INODE)
             ELSE
 c
 c   Modify HCOF and RHS arrays
 cdebug replace below line with this if debugging with No Mo Iter
 cdebug              if(iqslv.ne.0.and.kiter.gt.1.and.kiter.lt.NoMoIter) then
+              MNWNOD(34,INODE) = DZ
               if(iqslv /= 0 .AND. HasQ) then
                  !qact  = ( hlim - Hcell) * cond
                  !
@@ -3584,7 +3746,7 @@ C     ------------------------------------------------------------------
 C-LFK     2                       SMALL,WELLID,NTOTNOD
      2                       SMALL,WELLID,NTOTNOD,LIMQ,MNW2BUD,GRPNODE,
      3                       IOUT,MNW2_WARN,SMNW2COND_WARN,HAS_NWT,
-     4                       SOLV_FLG,HCOF_ONLY_ITER,MXNODE,LEN_WELLID,
+     4                       MXNODE,LEN_WELLID,
      7                       PRNT_MNW2, PRNT_MNW2_Q_NODE,SOLV_BY_HCOF,
      +                       PRNT_MNW2_Q_INOUT,PRNT_MNW2_NODE,
      +                       NONE_PHIRAMP,MNW2_NULL
@@ -3593,7 +3755,7 @@ C-LFK     2                       SMALL,WELLID,NTOTNOD
       USE ERROR_INTERFACE,    ONLY: WARNING_MESSAGE
       USE CONSTANTS,         ONLY: NL, TRUE, FALSE, DZ, UNO, HALF,
      +                             Z, ONE, 
-     +                             ninf, inf_I, NEARZERO_20
+     +                             ninf, NEARZERO_20
       USE NUM2STR_INTERFACE, ONLY: NUM2STR
       USE MNW2_OUPUT, ONLY: PRNT_MNW2_SUB, PRNT_MNW2_INOUT_SUB, 
      +                      PRNT_MNW2_NODE_SUB, PRNT_MNW2_NODE_INFO
@@ -3643,7 +3805,6 @@ c-lfk  10/10/2012
 c
 c     ------------------------------------------------------------------
 c
-      IF(HCOF_ONLY_ITER < inf_I) SOLV_FLG = Z  !RESET TO DEFAULT
       !
       ibd = Z
       IF(IWL2CB > Z) IBD=ICBCFL
@@ -3711,7 +3872,13 @@ c  active well check
             IC    = NINT( MNWNOD(3,INODE) ) 
             Hcell = HNEW(IC,IR,IL)
             !
-            IF(SOLV_BY_HCOF .AND. .NOT. NoneLossType) THEN
+            IF(.NOT. NoneLossType .AND. MNWNOD(34,INODE) > DZ) THEN
+               IF(MNWNOD(35,INODE) - MNWNOD(34,INODE)*Hcell > DZ) THEN
+                                             MNWNOD(4, INODE) = DZ
+                                             MNWNOD(34,INODE) = DZ
+                                             MNWNOD(15,INODE) = Hcell
+               END IF
+            ELSEIF(SOLV_BY_HCOF .AND. .NOT. NoneLossType) THEN
                IF ( (hwell - Hcell)*cond > DZ ) THEN
                                              MNWNOD(4, INODE) = DZ
                                              MNWNOD(15,INODE) = Hcell
@@ -3768,6 +3935,9 @@ c   Loop over nodes in well
               end if
               MNWNOD(4,INODE) = DZ
               q = DZ
+            elseif(.NOT. NoneLossType .AND. MNWNOD(34,INODE) > DZ) THEN  !Form by node: the head-dependent node flow that the solver applied, at the solved head
+                q = MNWNOD(35,INODE) - MNWNOD(34,INODE)*Hcell
+                MNWNOD(4, INODE) = q
             elseif((SOLV_BY_HCOF .AND. .NOT. NoneLossType) .OR.
      +             (NoneLossType .AND.
      +              MOD(NINT(MNWNOD(32,INODE)),10) >= ONE)) THEN  !Solved using HCOF (or a NONE well pinned at Hlim) so need to update qact to current HNEW since its not dry

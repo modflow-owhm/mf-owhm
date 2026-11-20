@@ -8,6 +8,40 @@
 #
 BEGIN OPTIONS
     #
+    # Special Options - USE WITH CAUTION ------------------------------------------------------------------------------------------
+    #
+    # By default, MNW2 chooses for every node of a well with a loss type (THIEM, SKIN, GENERAL, SPECIFYCWC),
+    #   in every solver iteration, how the flow of the node enters the solver:
+    #     - A node with a fixed head, that is a seepage face (water level in the well below the cell bottom)
+    #         or a node of a well whose water level is held at Hlim: its flow depends only on the head of its cell,
+    #         so the node head and conductance are applied to the HCOF vector (like the GHB package).
+    #     - The only node at the well water level of a well that pumps its rate: the flow does not depend on the head
+    #         of its cell, so the rate is subtracted from the RHS vector (like the WEL package).
+    #     - Several nodes at the well water level of a well that pumps its rate: the node rates are subtracted from the
+    #         RHS vector, except in the second solver iteration of a time step and for a well whose flow keeps shifting
+    #         back and forth between its nodes, which then alternates between the HCOF and the RHS vector.
+    #     - The first solver iteration of a time step subtracts the node rates of the starting heads from the RHS vector.
+    #   The converged solution should be the same for every formulation; only the number of solver iterations differs.
+    #   Note, each of the options should be tested to see what produces the best mass error and minimal solver iterations.
+    #
+	# This is the default, as described above, for MODFLOW-OWHM as of v2.3.2
+	#   This is also the default when no solver options are specified. 
+	#
+	MNW2_OWHM_FORMULATION
+    #
+    # Option that applies the original MODFLOW-2005 formulation to every node:
+    #   That is, the solver switches each iteration between the RHS and HCOF solutions.
+    MNW2_ORIG_FORMULATION
+    #
+    # Option indicates that MNW2 should only solve using the RHS vector only (WEL package like solution)
+    RHS_ONLY
+    #
+    # Option indicates that MNW2 should only solve using the HCOF vector only (GHB package like solution)
+    HCOF_ONLY
+    #
+    # MNW2 uses its formulation until MxIter solver iterations of a time step, and then only solves using HCOF.
+    ONLY_HCOF_AFTER  MxIter
+    #
     # Output Files ----------------------------------------------------------------------------------------------------------------------------------
     #   Generic_Output is a place holder for the output file location.
     #   The file name that is commented to the right is the recommended name.
@@ -62,22 +96,6 @@ BEGIN OPTIONS
     #   AuxName is the specific auxiliary value that is read.
     AUXILIARY  AuxName
     AUX        AuxName
-    #
-    # Special Options - NOT RECOMMENDED - USE WITH CAUTION ------------------------------------------------------------------------------------------
-    #
-    # By default, MNW solves for the first solver iteration the nodal pumping rate
-    #   and subtracts it from the RHS vector (like the WEL package).
-    #   Then the next solver iteration applies the well head and conductance to the HCOF vector (like the GHB package).
-    #   Then the next solver flips back to using the RHS side, and then HCOF again, and so forth until convergence is met.
-    #
-    # Option indicates that MNW2 should only solve using the RHS vector only (WEL package like solution)
-    RHS_ONLY
-    #
-    # Option indicates that MNW2 should only solve using the HCOF vector only (GHB package like solution)
-    HCOF_ONLY
-    #
-    # MNW2 flips between RHS and HCOF until MxIter solver iterations, and then only solves using HCOF.
-    ONLY_HCOF_AFTER  MxIter
 END OPTIONS
 #
 # MNW2 Also supports the following blocks
