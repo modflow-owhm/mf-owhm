@@ -6661,6 +6661,15 @@ c
 c-lfk Dec. 2012
           is_intersection=0
           idone=0
+c   the face blocks below only set the intersection coordinates that
+c   apply to the segment; the others start at the node centers so the
+c   closed casing length never uses an unset value
+          xi  = x1
+          yi  = y1
+          zi  = z1
+          xi2 = x2
+          yi2 = y2
+          zi2 = z2
 c
           if(x1face.ne.0) then
           m=(x1face-x1)/(x2-x1)
