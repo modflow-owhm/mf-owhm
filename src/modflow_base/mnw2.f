@@ -471,7 +471,7 @@ c--LFK
         CASE('ONLY_HCOF_AFTER') 
                  WRITE(IOUT,'(/2A/)') 'ONLY_HCOF_AFTER: MNW2 PACKAGE ',
      +          'WILL ONLY SOLVE USING HCOF AFTER SPECIFIED ITERATIONS.'
-                 CALL GET_INTEGER(BL%LINE,LLOC,ISTART,ISTOP,IOUT,IN,
+                 CALL GET_INTEGER(BL%LN,LLOC,ISTART,ISTOP,IOUT,IN,
      +                            HCOF_ONLY_ITER,
      +           MSG='ONLY_HCOF_AFTER FAILED TO LOAD THE ITER_START')
                  
@@ -479,7 +479,7 @@ c--LFK
                  WRITE(IOUT,'(/2A/)') 'HCOF_RHS_FLIP: MNW2 PACKAGE ',
      +          'WILL FLIP BETWEEN RHS TO HCOF AFTER EVER SET OF ',
      +          'SPECIFIED ITERATIONS.'
-                 CALL GET_INTEGER(BL%LINE,LLOC,ISTART,ISTOP,IOUT,IN,
+                 CALL GET_INTEGER(BL%LN,LLOC,ISTART,ISTOP,IOUT,IN,
      +                            HCOF_RHS_FLIP,
      +           MSG='HCOF_RHS_FLIP FAILED TO LOAD THE ITER_FLIP')
                  SOLV_FLG = ONE
