@@ -83,6 +83,7 @@ RHSONLY
 HCOF_ONLY
 HCOFONLY
 ONLY_HCOF_AFTER
+HCOF_HOLD_FACTOR
 
 TABPRINT
 
@@ -170,6 +171,7 @@ AuxName
 FeedFile
 MxIter
 FracScrn
+RateFactor
 BGROUP
 PhiRamp</Keywords>
             <Keywords name="Keywords6" />

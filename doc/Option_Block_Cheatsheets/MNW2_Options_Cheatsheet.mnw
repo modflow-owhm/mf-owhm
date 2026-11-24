@@ -42,6 +42,19 @@ BEGIN OPTIONS
     # MNW2 uses its formulation until MxIter solver iterations of a time step, and then only solves using HCOF.
     ONLY_HCOF_AFTER  MxIter
     #
+    # Applies to the MNW2_OWHM_FORMULATION (default) formulation, for a well with several nodes at the well water level
+    #   whose flow keeps shifting back and forth between its nodes (the well alternates between the HCOF and the RHS vector).
+    #   When the flow that shifts between the nodes stays above RateFactor times the pumping rate of the well,
+    #   and above a tenth of the node flows, for four RHS iterations in a row (not counting the first RHS iteration
+    #   of the alternation), the well only solves using HCOF for the rest of the time step,
+    #   with the well water level extrapolated from one iteration to the next.
+    #   This helps wells that connect model cells far better than the aquifer does (long well screens across
+    #   layers with a low vertical conductance), which otherwise may never converge.
+    #   RateFactor = 5 is a good starting point; a smaller value holds more wells on HCOF, which can add iterations.
+    #   A well without pumping (Qdes = 0) only has to pass the tenth of the node flows.
+    #      This option is disabled when not specified or when not using MNW2_OWHM_FORMULATION.
+    HCOF_HOLD_FACTOR  RateFactor
+    #
     # Output Files ----------------------------------------------------------------------------------------------------------------------------------
     #   Generic_Output is a place holder for the output file location.
     #   The file name that is commented to the right is the recommended name.
@@ -127,10 +140,10 @@ END LineFeed
 #   |   #                                                                             |
 #   |   #   The order specified, also is the order that Qdes is specified             |
 #   |   # WELLID                                                                      |
-#   |     Well_55                                                                       |
-#   |     USGS_Obs1                                                                     |
-#   |     City_Supply                                                                   |
-#   |     Injector1                                                                     |
+#   |     Well_55                                                                     |
+#   |     USGS_Obs1                                                                   |
+#   |     City_Supply                                                                 |
+#   |     Injector1                                                                   |
 #   |                                                                                 |
 #   |   #     Terminate reading of segments that are defined in the FeedFile          |
 #   |                                                                                 |

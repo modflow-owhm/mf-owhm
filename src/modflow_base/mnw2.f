@@ -74,7 +74,7 @@
 !        34   = conductance of the head-dependent node flow that GWF2MNW27FM applied, 0 when the flow was applied as a rate (default form by node; not used by LOSSTYPE NONE)
 !        35   = constant term of that node flow: the flow is MNWNOD(35) - MNWNOD(34)*Hcell
 !        36   = node flow of the previous call of GWF2MNW27FM (default form by node)
-!        37   = first node of a well: flow that moved between the nodes of the well since the previous iteration; -1 or -2 when the well alternates between the rate and the head-dependent form (last form rate, head dependent)
+!        37   = first node of a well: flow that moved between the nodes of the well since the previous iteration; -1 or -2 when the well alternates between the rate and the head-dependent form (last form rate, head dependent); -3 when the well is held on the head-dependent form for the rest of the time step (option HCOF_HOLD_FACTOR, state in HCOF_HOLD)
 !        38   = change of the node flow since the previous iteration, less its share of the change of the well total
 !
 !------------------------------------------------------------------
@@ -109,7 +109,7 @@ C     ------------------------------------------------------------------
      5               HCOF_ONLY_ITER,HCOF_RHS_FLIP, QDES_OLD, PPC_CACHE,
      6               HAS_NWT,MIN_PERF,PP_CON_ITER_LIM,MXNODE,LEN_WELLID,
      7               MNW2_WARN, SMNW2COND_WARN,HAS_NONE_LOSSTYPE,
-     8               NONE_PHIRAMP,NONE_DERIV,
+     8               NONE_PHIRAMP,NONE_DERIV,HCOF_HOLD_FAC,HCOF_HOLD,
      8      PRNT_MNW2, PRNT_MNW2_Q_NODE,PRNT_MNW2_Q_INOUT,PRNT_MNW2_NODE
       
       USE GWFMNW2MODULE, ONLY: SGWF2MNW2PSV
@@ -123,7 +123,7 @@ C     ------------------------------------------------------------------
       USE NUM2STR_INTERFACE,    ONLY: NUM2STR
       USE GENERIC_BLOCK_READER_INSTRUCTION, ONLY: GENERIC_BLOCK_READER
       USE CONSTANTS,            ONLY: NL, TRUE, FALSE, BLNK, inf_I, 
-     +                                NEG, Z, ONE, TWO, DZ, UNO
+     +                                NEG, Z, ONE, TWO, DZ, UNO, DNEG
       IMPLICIT NONE
 C
       INTEGER, INTENT(IN):: IN, IUNWT, IGRID
@@ -146,6 +146,7 @@ C1------grids to be defined.
       ALLOCATE(PRNT_MNW2_NODE, SOLV_BY_HCOF, HAS_NONE_LOSSTYPE)
       ALLOCATE(NONE_PHIRAMP)
       ALLOCATE(NONE_DERIV, SOURCE=.TRUE.)
+      ALLOCATE(HCOF_HOLD_FAC, SOURCE=DNEG)   ! < 0: option not used
       !
       ALLOCATE(HAS_NWT, PP_CON_ITER_LIM,MXNODE,LEN_WELLID)
       HAS_NWT = IUNWT.ne.Z
@@ -282,6 +283,15 @@ C3------CELL-BY-CELL FLOW TERMS, AND PRINT FLAG
                  WRITE(IOUT,'(/4A/)') 'ONLY_HCOF_AFTER: MNW2 PACKAGE ',
      +          'WILL ONLY SOLVE USING HCOF AFTER ',
      +           NUM2STR(HCOF_ONLY_ITER), ' SOLVER ITERATIONS.'
+        CASE('HCOF_HOLD_FACTOR')
+                 CALL GET_NUMBER(BL%LINE,LLOC,ISTART,ISTOP,IOUT,IN,
+     +                            HCOF_HOLD_FAC,
+     +           MSG='HCOF_HOLD_FACTOR FAILED TO LOAD THE RATE_FACTOR')
+                 IF(HCOF_HOLD_FAC < DZ) HCOF_HOLD_FAC = DZ
+                 WRITE(IOUT,'(/4A/)') 'HCOF_HOLD_FACTOR: A WELL WHOSE ',
+     +          'NODE FLOWS KEEP REVERSING BY MORE THAN ',
+     +           NUM2STR(HCOF_HOLD_FAC)//' TIMES ITS RATE ONLY SOLVES ',
+     +          'USING HCOF FOR THE REST OF THE TIME STEP.'
                  
 !        CASE('HCOF_RHS_FLIP')  !DOES NOT SEEM TO HELP
 !                 CALL GET_INTEGER(BL%LINE,LLOC,ISTART,ISTOP,IOUT,IN,
@@ -474,6 +484,15 @@ c--LFK
                  CALL GET_INTEGER(BL%LN,LLOC,ISTART,ISTOP,IOUT,IN,
      +                            HCOF_ONLY_ITER,
      +           MSG='ONLY_HCOF_AFTER FAILED TO LOAD THE ITER_START')
+        CASE('HCOF_HOLD_FACTOR')
+                 CALL GET_NUMBER(BL%LN,LLOC,ISTART,ISTOP,IOUT,IN,
+     +                            HCOF_HOLD_FAC,
+     +           MSG='HCOF_HOLD_FACTOR FAILED TO LOAD THE RATE_FACTOR')
+                 IF(HCOF_HOLD_FAC < DZ) HCOF_HOLD_FAC = DZ
+                 WRITE(IOUT,'(/4A/)') 'HCOF_HOLD_FACTOR: A WELL WHOSE ',
+     +          'NODE FLOWS KEEP REVERSING BY MORE THAN ',
+     +           NUM2STR(HCOF_HOLD_FAC)//' TIMES ITS RATE ONLY SOLVES ',
+     +          'USING HCOF FOR THE REST OF THE TIME STEP.'
                  
         CASE('HCOF_RHS_FLIP') 
                  WRITE(IOUT,'(/2A/)') 'HCOF_RHS_FLIP: MNW2 PACKAGE ',
@@ -518,6 +537,11 @@ C5------FOR WELLID array, add an extra spot
       ALLOCATE(MNW_FMP_LINK(mnwmax+1), SOURCE = FALSE)
       ALLOCATE(HAS_FMP_WELLS, SOURCE=FALSE)
       ALLOCATE(QDES_OLD(MNWMAX), SOURCE=DZ)
+      IF(HCOF_HOLD_FAC >= DZ) THEN   ! state of option HCOF_HOLD_FACTOR
+          ALLOCATE(HCOF_HOLD(5,MNWMAX), SOURCE=DZ)
+      ELSE
+          ALLOCATE(HCOF_HOLD(1,1))
+      END IF
       ALLOCATE(PPC_CACHE(MNWMAX))      ! components allocated per well on first use
 C-LFK
       ALLOCATE(LIMQ(3,MNWMAX))
@@ -3151,7 +3175,8 @@ C-LFK     2                       CapTable,SMALL,WELLID
      2                       CapTable,SMALL,WELLID,LIMQ,
      3                       IOUT,MNW2_WARN,SOLV_FLG,SOLV_BY_HCOF,
      4                       HCOF_ONLY_ITER,HCOF_RHS_FLIP,HAS_NWT,
-     5                       NONE_PHIRAMP,MNW2_NULL,NONE_DERIV
+     5                       NONE_PHIRAMP,MNW2_NULL,NONE_DERIV,
+     6                       HCOF_HOLD_FAC,HCOF_HOLD
       USE GWFMNW2MODULE, ONLY: SGWF2MNW2PNT
       USE GWFNWTMODULE,  ONLY: A, IA, Icell
       USE WEL_SUBROUTINES, ONLY: WEL_SMOOTH, WEL_DERIV
@@ -3174,7 +3199,9 @@ C     ------------------------------------------------------------------
       DOUBLE PRECISION:: temppct, lastH, htemp, HWtol
       DOUBLE PRECISION:: dQramp, hw, Cfree, slope
       DOUBLE PRECISION:: dQfree, Dsum, Dold, Dprod, Qabs, dn
-      LOGICAL:: HcofStep
+      DOUBLE PRECISION:: hwHold, Fh, omh
+      INTEGER:: nfree
+      LOGICAL:: HcofStep, HoldHcof
       LOGICAL:: EVEN_ITER, SKIP_NODE, QLIMIT, QEXTRACT, HasQ
       LOGICAL:: NoneLossType, HeldAtHlim
 C
@@ -3451,6 +3478,8 @@ c   node HDRY as node head) and check if Hlim holds the well head
           Cfree      = DZ
           HeldAtHlim = FALSE
           HcofStep   = FALSE
+          HoldHcof   = FALSE
+          hwHold     = DZ
           IF(iqslv == TWO .AND. .NOT. NoneLossType) THEN
              hw = MNW2(17,iw)
              IF(NINT(MNW2(6,iw)) /= Z) HeldAtHlim = hw == MNW2(7,iw)
@@ -3479,9 +3508,23 @@ c   other: that form leaves the well head, and so the drawdown common
 c   to its cells, one iteration behind.  MNWNOD(37,firstnode) keeps
 c   Dsum, or the state -1 (alternating, last form rate), -2 (last form
 c   head dependent).
+c   Option HCOF_HOLD_FACTOR: the alternation does not converge for a
+c   well whose rate iterations add more to the flow between its nodes
+c   than its head-dependent iterations remove.  Such a well shows, at
+c   its rate iterations, a redistribution above a tenth of its node
+c   flows and above HCOF_HOLD_FAC times its rate.  The rate iterations
+c   of the alternation after its first one are counted while they stay
+c   above both limits (HCOF_HOLD(1,iw): -1 before a rate iteration
+c   with a redistribution, then the count, back to 0 below a limit);
+c   at four in a row the well is held on the head-dependent form for
+c   the rest of the time step (state -3).  The rule is empirical: on
+c   large models a count that starts one iteration earlier, or that is
+c   not set back, needed more iterations than no hold, and one that
+c   starts one later left more time steps at the iteration limit.
              Dsum  = DZ
              Dprod = DZ
              Qabs  = DZ
+             nfree = Z
              do INODE=firstnode,lastnode
                IF(MNWNOD(15,INODE) == hw .AND. KITER > ONE .AND.
      +                                    Cfree > NEARZERO_20) THEN
@@ -3490,6 +3533,7 @@ c   head dependent).
                  Dsum  = Dsum  + ABS(dn)
                  Dprod = Dprod + dn*MNWNOD(38,INODE)
                  Qabs  = Qabs  + ABS(MNWNOD(4,INODE))
+                 IF(MNWNOD(14,INODE) > NEARZERO_20) nfree = nfree + ONE
                  MNWNOD(38,INODE) = dn
                ELSE
                  MNWNOD(38,INODE) = DZ
@@ -3498,8 +3542,12 @@ c   head dependent).
              Dold = MNWNOD(37,firstnode)
              IF(KITER == ONE) THEN
                  MNWNOD(37,firstnode) = DZ
+                 IF(HCOF_HOLD_FAC >= DZ) HCOF_HOLD(1,iw) = DNEG
              ELSEIF(HeldAtHlim) THEN
                  CONTINUE
+             ELSEIF(Dold < -2.5D0) THEN                ! held on the head-dependent form
+                 HcofStep = TRUE
+                 HoldHcof = TRUE
              ELSEIF(KITER == TWO) THEN                 ! one head-dependent iteration after the first rates
                  IF(Dsum > 1.0D-4*Qabs) HcofStep = TRUE
                  MNWNOD(37,firstnode) = DZ
@@ -3508,6 +3556,22 @@ c   head dependent).
                  end do
              ELSEIF(Dold < -1.5D0) THEN
                  MNWNOD(37,firstnode) = DNEG
+                 IF(HCOF_HOLD_FAC >= DZ) THEN
+                    IF(HCOF_HOLD(1,iw) > -HALF .AND.
+     +                 Dsum > 0.1D0*Qabs .AND.
+     +                 Dsum > HCOF_HOLD_FAC*ABS(qdes)) THEN
+                       HCOF_HOLD(1,iw) = HCOF_HOLD(1,iw) + UNO
+                    ELSEIF(Dsum > DZ) THEN
+                       HCOF_HOLD(1,iw) = DZ
+                    ELSE
+                       HCOF_HOLD(1,iw) = DNEG
+                    END IF
+                    IF(HCOF_HOLD(1,iw) > 3.5D0) THEN
+                       HcofStep = TRUE
+                       HoldHcof = TRUE
+                       MNWNOD(37,firstnode) = -3.0D0
+                    END IF
+                 END IF
              ELSEIF(Dold < DZ) THEN
                  HcofStep = TRUE
                  MNWNOD(37,firstnode) = -2.0D0
@@ -3517,6 +3581,46 @@ c   head dependent).
                  MNWNOD(37,firstnode) = -2.0D0
              ELSE
                  MNWNOD(37,firstnode) = Dsum
+             END IF
+c   A held well applies one well head to its nodes in every iteration,
+c   so the well head, and with it the total rate, follows one iteration
+c   behind and converges slowly where the well conductance is large.
+c   The head applied is therefore extrapolated.  With a the head that
+c   was applied and F = hw - a what the solved heads add to it, the
+c   next head is a + w*F, where w is the secant step to F = 0 from the
+c   last two iterations, w = w*Fold/(Fold - F), limited to 1 <= w <= 30
+c   and kept as it is when F is at rounding level or changed by less
+c   than 2 percent.  HCOF_HOLD(2..5,iw) keep a, F, w and the number
+c   of heads applied (0, 1, 2 for two or more); a well without two
+c   nodes at the well head, or held at Hlim, starts over.  The array
+c   has its full size only when the option is used.
+             IF(HCOF_HOLD_FAC < DZ) THEN
+                CONTINUE
+             ELSEIF(.NOT. HoldHcof .OR. nfree < TWO) THEN
+                HoldHcof = FALSE
+                HCOF_HOLD(5,iw) = DZ
+             ELSEIF(HCOF_HOLD(5,iw) < HALF) THEN
+                hwHold = hw
+                HCOF_HOLD(2,iw) = hw
+                HCOF_HOLD(4,iw) = UNO
+                HCOF_HOLD(5,iw) = UNO
+             ELSE
+                Fh  = hw - HCOF_HOLD(2,iw)
+                omh = HCOF_HOLD(4,iw)
+                IF(HCOF_HOLD(5,iw) > 1.5D0) THEN
+                   IF(ABS(Fh) > 1.0D-9*(UNO + ABS(hw)) .AND.
+     +                ABS(HCOF_HOLD(3,iw) - Fh) >
+     +                               0.02D0*ABS(HCOF_HOLD(3,iw))) THEN
+                      omh = omh*HCOF_HOLD(3,iw)/(HCOF_HOLD(3,iw) - Fh)
+                   END IF
+                   IF(omh < UNO   ) omh = UNO
+                   IF(omh > 30.0D0) omh = 30.0D0
+                END IF
+                hwHold = HCOF_HOLD(2,iw) + omh*Fh
+                HCOF_HOLD(2,iw) = hwHold
+                HCOF_HOLD(3,iw) = Fh
+                HCOF_HOLD(4,iw) = omh
+                HCOF_HOLD(5,iw) = TWO
              END IF
           END IF
           !
@@ -3634,6 +3738,7 @@ c   expression with the solved head (MNWNOD(34) and MNWNOD(35))
                  slope = cond
               ELSEIF(Cfree > cond .AND. HcofStep) THEN            ! several nodes share the well head
                  slope = cond
+                 IF(HoldHcof) qact = cond*(hwHold - Hcell)        ! held well: extrapolated well head
               ELSE
                  slope = DZ
               END IF

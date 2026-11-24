@@ -29,6 +29,7 @@ MODULE GWFMNW2MODULE
   !
   DOUBLE PRECISION, SAVE, POINTER:: SMALL
   DOUBLE PRECISION, SAVE, POINTER:: MIN_PERF, NONE_PHIRAMP
+  DOUBLE PRECISION, SAVE, POINTER:: HCOF_HOLD_FAC   ! option HCOF_HOLD_FACTOR: multiple of the well rate that the flow shifting between the nodes must exceed to hold the well on the head-dependent form; < 0 not used
   !
   CHARACTER(20), SAVE, DIMENSION(:), CONTIGUOUS, POINTER:: WELLID
   CHARACTER(16), SAVE, DIMENSION(:), CONTIGUOUS, POINTER:: MNWAUX
@@ -43,6 +44,15 @@ MODULE GWFMNW2MODULE
   DOUBLE PRECISION, SAVE, DIMENSION(:,:),   CONTIGUOUS, POINTER:: MNWINT
   DOUBLE PRECISION, SAVE, DIMENSION(:,:,:), CONTIGUOUS, POINTER:: CapTable
   DOUBLE PRECISION, SAVE, DIMENSION(:),     CONTIGUOUS, POINTER:: QDES_OLD
+  !
+  ! HCOF_HOLD(5, MNWMAX): state of option HCOF_HOLD_FACTOR, one column per well; allocated as (1,1) when the option is not used
+  !         1   = count of the rate iterations in a row of an alternating well whose flow between the nodes was above the limits of the option; -1 before its first rate iteration with such a flow, which is not counted
+  !         2   = held well: well head applied to the nodes that share it
+  !         3   = held well: well head computed from the solved heads less the head applied (row 2)
+  !         4   = held well: factor of the extrapolation of the applied well head (1 to 30)
+  !         5   = held well: well heads applied so far: 0 none, 1 one, 2 two or more (rows 3 and 4 are set)
+  DOUBLE PRECISION, SAVE, DIMENSION(:,:),   CONTIGUOUS, POINTER:: HCOF_HOLD
+  !
   TYPE(MNW_PPC_CACHE), SAVE, DIMENSION(:),  CONTIGUOUS, POINTER:: PPC_CACHE
   !
   TYPE(TABFILETYPECHARIDX),  SAVE, POINTER:: MNW2TABFILE
@@ -68,6 +78,7 @@ MODULE GWFMNW2MODULE
      !
      DOUBLE PRECISION, POINTER:: SMALL
      DOUBLE PRECISION, POINTER:: MIN_PERF, NONE_PHIRAMP
+     DOUBLE PRECISION, POINTER:: HCOF_HOLD_FAC
      !
      CHARACTER(20), DIMENSION(:), CONTIGUOUS, POINTER:: WELLID
      CHARACTER(16), DIMENSION(:), CONTIGUOUS, POINTER:: MNWAUX
@@ -82,6 +93,7 @@ MODULE GWFMNW2MODULE
      DOUBLE PRECISION, DIMENSION(:,:),   CONTIGUOUS, POINTER:: MNWINT
      DOUBLE PRECISION, DIMENSION(:,:,:), CONTIGUOUS, POINTER:: CapTable
      DOUBLE PRECISION, DIMENSION(:),     CONTIGUOUS, POINTER:: QDES_OLD
+     DOUBLE PRECISION, DIMENSION(:,:),   CONTIGUOUS, POINTER:: HCOF_HOLD
      TYPE(MNW_PPC_CACHE), DIMENSION(:),  CONTIGUOUS, POINTER:: PPC_CACHE
      !
      TYPE(TABFILETYPECHARIDX),  POINTER:: MNW2TABFILE
@@ -174,7 +186,7 @@ MODULE GWFMNW2MODULE
   !        34   = conductance of the head-dependent node flow that GWF2MNW27FM applied, 0 when the flow was applied as a rate (default form by node; not used by LOSSTYPE NONE)
   !        35   = constant term of that node flow: the flow is MNWNOD(35) - MNWNOD(34)*Hcell
   !        36   = node flow of the previous call of GWF2MNW27FM (default form by node)
-  !        37   = first node of a well: flow that moved between the nodes of the well since the previous iteration; -1 or -2 when the well alternates between the rate and the head-dependent form (last form rate, head dependent)
+  !        37   = first node of a well: flow that moved between the nodes of the well since the previous iteration; -1 or -2 when the well alternates between the rate and the head-dependent form (last form rate, head dependent); -3 when the well is held on the head-dependent form for the rest of the time step (option HCOF_HOLD_FACTOR, state in HCOF_HOLD)
   !        38   = change of the node flow since the previous iteration, less its share of the change of the well total
   !
   !------------------------------------------------------------------
@@ -222,6 +234,7 @@ MODULE GWFMNW2MODULE
      DEALLOCATE( GWFMNWDAT(IGRID)%SMALL             )
      DEALLOCATE( GWFMNWDAT(IGRID)%MIN_PERF          )
      DEALLOCATE( GWFMNWDAT(IGRID)%NONE_PHIRAMP      )
+     DEALLOCATE( GWFMNWDAT(IGRID)%HCOF_HOLD_FAC     )
      DEALLOCATE( GWFMNWDAT(IGRID)%WELLID            )
      DEALLOCATE( GWFMNWDAT(IGRID)%MNWAUX            )
      DEALLOCATE( GWFMNWDAT(IGRID)%HAS_FMP_WELLS     )
@@ -233,6 +246,7 @@ MODULE GWFMNW2MODULE
      DEALLOCATE( GWFMNWDAT(IGRID)%MNWINT            )
      DEALLOCATE( GWFMNWDAT(IGRID)%CapTable          )
      DEALLOCATE( GWFMNWDAT(IGRID)%QDES_OLD          )
+     DEALLOCATE( GWFMNWDAT(IGRID)%HCOF_HOLD         )
      DEALLOCATE( GWFMNWDAT(IGRID)%PPC_CACHE         )
      DEALLOCATE( GWFMNWDAT(IGRID)%MNW2TABFILE       )
      DEALLOCATE( GWFMNWDAT(IGRID)%MNW_FEED          )
@@ -268,6 +282,7 @@ MODULE GWFMNW2MODULE
        SMALL             => NULL()
        MIN_PERF          => NULL()
        NONE_PHIRAMP      => NULL()
+       HCOF_HOLD_FAC     => NULL()
        WELLID            => NULL()
        MNWAUX            => NULL()
        HAS_FMP_WELLS     => NULL()
@@ -279,6 +294,7 @@ MODULE GWFMNW2MODULE
        MNWINT            => NULL()
        CapTable          => NULL()
        QDES_OLD          => NULL()
+       HCOF_HOLD         => NULL()
        PPC_CACHE         => NULL()
        MNW2TABFILE       => NULL()
        MNW_FEED          => NULL()
@@ -335,6 +351,7 @@ MODULE GWFMNW2MODULE
      SMALL             => GWFMNWDAT(IGRID)%SMALL             
      MIN_PERF          => GWFMNWDAT(IGRID)%MIN_PERF          
      NONE_PHIRAMP      => GWFMNWDAT(IGRID)%NONE_PHIRAMP
+     HCOF_HOLD_FAC     => GWFMNWDAT(IGRID)%HCOF_HOLD_FAC
      WELLID            => GWFMNWDAT(IGRID)%WELLID            
      MNWAUX            => GWFMNWDAT(IGRID)%MNWAUX            
      HAS_FMP_WELLS     => GWFMNWDAT(IGRID)%HAS_FMP_WELLS     
@@ -346,6 +363,7 @@ MODULE GWFMNW2MODULE
      MNWINT            => GWFMNWDAT(IGRID)%MNWINT            
      CapTable          => GWFMNWDAT(IGRID)%CapTable          
      QDES_OLD          => GWFMNWDAT(IGRID)%QDES_OLD          
+     HCOF_HOLD         => GWFMNWDAT(IGRID)%HCOF_HOLD
      PPC_CACHE         => GWFMNWDAT(IGRID)%PPC_CACHE
      MNW2TABFILE       => GWFMNWDAT(IGRID)%MNW2TABFILE       
      MNW_FEED          => GWFMNWDAT(IGRID)%MNW_FEED          
@@ -385,6 +403,7 @@ MODULE GWFMNW2MODULE
      GWFMNWDAT(IGRID)%SMALL             => SMALL             
      GWFMNWDAT(IGRID)%MIN_PERF          => MIN_PERF          
      GWFMNWDAT(IGRID)%NONE_PHIRAMP      => NONE_PHIRAMP
+     GWFMNWDAT(IGRID)%HCOF_HOLD_FAC     => HCOF_HOLD_FAC
      GWFMNWDAT(IGRID)%WELLID            => WELLID            
      GWFMNWDAT(IGRID)%MNWAUX            => MNWAUX            
      GWFMNWDAT(IGRID)%HAS_FMP_WELLS     => HAS_FMP_WELLS     
@@ -396,6 +415,7 @@ MODULE GWFMNW2MODULE
      GWFMNWDAT(IGRID)%MNWINT            => MNWINT            
      GWFMNWDAT(IGRID)%CapTable          => CapTable          
      GWFMNWDAT(IGRID)%QDES_OLD          => QDES_OLD          
+     GWFMNWDAT(IGRID)%HCOF_HOLD         => HCOF_HOLD
      GWFMNWDAT(IGRID)%PPC_CACHE         => PPC_CACHE
      GWFMNWDAT(IGRID)%MNW2TABFILE       => MNW2TABFILE       
      GWFMNWDAT(IGRID)%MNW_FEED          => MNW_FEED          
